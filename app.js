@@ -1,7 +1,7 @@
 import { createCloudBridge } from './cloud-sync.js?v=20261030-20';
 import { JOKES } from './jokes.js?v=20261031-21';
 import { makeLesson, answerLesson, skipLesson, shuffled } from './study-engine.js?v=20261029-17';
-import { localDay, daysApart, hasScheduledToday, dailyReviewSelection } from './review-policy.js?v=20261103-26';
+import { localDay, daysApart, hasScheduledToday, dailyReviewSelection } from './review-policy.js?v=20261202-28';
 import { createWordExercise } from './word-exercises.js?v=20261030-19';
 
 const KEY='everyword-v1',GUEST_KEY='everyword-guest-v1',GUEST_PROMPT='everyword-guest-welcome-shown-v1',USER_PREFIX='everyword-user-v1:',LEGACY_OWNER='everyword-legacy-owner-v1',root=document.querySelector('#app'),toastEl=document.querySelector('#toast');
@@ -82,7 +82,15 @@ const RECENT_MODES={new:2,'new-week':7};
 const recentRounds=new Map();
 function wordCount(n){const r=n%100,d=n%10;return n+' '+(r>=11&&r<=14?'слов':d===1?'слово':d>=2&&d<=4?'слова':'слов')}
 function practiceCount(n){const r=n%100,d=n%10;return n+' '+(r>=11&&r<=14?'практик':d===1?'практика':d>=2&&d<=4?'практики':'практик')}
-function dailyReview(){return dailyReviewSelection(activeCards(),today(),10)}
+function fsrsRecallProbability(card,at){
+ if(!fsrs||typeof fsrs.get_retrievability!=='function')return null;
+ const data={...card.fsrs,due:new Date(card.fsrs.due),last_review:new Date(card.fsrs.last_review)};
+ return fsrs.get_retrievability(data,at,false);
+}
+function dailyReview(){
+ const at=now();
+ return dailyReviewSelection(activeCards(),today(),card=>fsrsRecallProbability(card,at));
+}
 function activeCards(){return state.cards.filter(c=>!c.deletedAt)}
 function completedPractices(){return Array.isArray(state.practices)?state.practices:[]}
 function completedToday(){return completedPractices().filter(p=>p.day===today()).length}
@@ -112,7 +120,6 @@ function checked(){return activeCards().filter(c=>daily(c).length).length}
 function tally(){let a=0,b=0;activeCards().forEach(c=>{const x=daily(c)[0];if(x){if(x.remembered)a++;else b++}});return [a,b]}
 function due(c){return c.fsrs && new Date(c.fsrs.due)<=now()}
 function fresh(c){return !c.fsrs}
-function archive(c){return c.fsrs&&c.fsrs.scheduled_days>=30&&new Set((c.history||[]).filter(x=>x.remembered&&!x.practice).map(x=>localDay(x.at))).size>=5}
 function stats(){const cards=activeCards();return {all:cards.length,new:cards.filter(fresh).length,due:dailyReview().cards.length,hard:cards.filter(c=>c.difficult).length}}
 function add(ru,en,example='',exampleRu='',note=''){
   ru=String(ru).trim();en=String(en).trim();
@@ -178,6 +185,7 @@ function remainingForLesson(kind,shelfId){
  return 0;
 }
 function begin(kind='new',shelfId=null){
+ if(kind==='due'&&!fsrs){notify('Алгоритм FSRS ещё загружается. Попробуй повторить после загрузки.');return}
  const cards=activeCards();
  const selected=isRecentMode(kind)?recentBatch(kind):
   kind==='due'?dailyReview().cards.slice(0,PRACTICE_WORD_LIMIT):
@@ -269,7 +277,7 @@ function jokeMarkup(){return safe(jokeOfVisit)}
 const PRACTICE_EXPLANATIONS={
  new:'Слова, добавленные сегодня и вчера. До 30 разных слов за занятие. Если их больше, можно пройти следующую порцию. После завершения всей подборки можно повторить её заново.',
  'new-week':'Все слова, добавленные сегодня и в течение шести предыдущих дней, включая слова за два дня. До 30 разных слов за занятие. Подборку можно повторять независимо от обязательных повторений FSRS.',
- due:'До 30 разных слов за занятие. Если осталось больше, после завершения можно взять следующие. Уже изученные сегодня слова не повторяются в обязательной очереди. Расписание FSRS и календарные интервалы сохраняются.',
+ due:'Только слова, срок повторения которых наступил по FSRS. Первыми идут слова с наименьшей прогнозируемой вероятностью вспомнить ответ. Неизученные и сложные слова автоматически сюда не добавляются. Выученные слова отдыхают до следующего индивидуального интервала. До 30 слов за занятие.',
  free:'30 случайных слов из всей коллекции. После завершения можно начать новую практику с другой случайной выборкой. Все результаты учитываются в расписании повторений.',
  hard:'До 30 сложных слов за занятие. Если сложных больше, после завершения можно перейти к следующей порции. Результаты сохраняются в общем расписании повторений.',
  shelf:'До 30 слов из выбранной полки за одно занятие. Если их больше, можно начать следующую порцию. Результаты учитываются в общем расписании.',
@@ -303,8 +311,8 @@ function home(){
    '<div class="stats"><div class="stat"><span>В коллекции</span><b>'+s.all+'</b><span>слов и выражений</span></div><div class="stat"><span>За последние 2 дня</span><b>'+newBatchSize+'</b><span>в ближайшем занятии</span></div><div class="stat"><span>Сложные слова</span><b>'+s.hard+'</b><span>для повторения</span></div></div>'+
    '<section class="new-words-hero practice-with-info">'+modeInfo('new')+'<div class="eyebrow">НОВЫЕ СЛОВА</div><h2>За последние 2 дня</h2><div class="new-group-note">'+(twoDayTotal?wordCount(newBatchSize)+' за занятие'+(recentPending('new').length>PRACTICE_WORD_LIMIT||(!recentPending('new').length&&twoDayTotal>PRACTICE_WORD_LIMIT)?' · затем можно продолжить':''):'Сегодня и вчера новых слов не было')+'</div><button class="primary" data-action="begin" '+(!twoDayTotal?'disabled':'')+'>Начать занятие →</button></section>'+
    '<section class="due-words-hero practice-with-info">'+modeInfo('new-week')+'<div><div class="eyebrow">НОВЫЕ СЛОВА</div><h2>За последние 7 дней</h2><p class="muted">'+(weekTotal?wordCount(weekBatchSize)+' за занятие'+(recentPending('new-week').length>PRACTICE_WORD_LIMIT||(!recentPending('new-week').length&&weekTotal>PRACTICE_WORD_LIMIT)?' · затем можно продолжить':''):'За последние 7 дней новых слов не было')+'</p></div><button class="secondary" data-action="new-week" '+(!weekTotal?'disabled':'')+'>Повторить →</button></section>'+
-  '<section class="due-words-hero practice-with-info">'+modeInfo('due')+'<div><div class="eyebrow">ЗАКРЕПЛЕНИЕ ПО ДНЯМ + FSRS</div><h2>Повторить сегодня</h2><p class="muted">'+(s.due?wordCount(dueBatchSize)+' в ближайшей практике'+(s.due>PRACTICE_WORD_LIMIT?' · затем можно продолжить':''):'На сегодня всё повторено')+'</p></div><button class="secondary" data-action="due" '+(!s.due?'disabled':'')+'>Повторить →</button></section>'+
- '<div class="practice-mode-grid"><section class="practice-mode-card practice-with-info">'+modeInfo('free')+'<div class="eyebrow">30 СЛОВ ЗА ЗАНЯТИЕ</div><h2>Свободная практика</h2><p>30 случайных слов из коллекции. Каждая практика заканчивается.</p><button class="secondary" data-action="practice" '+(!s.all?'disabled':'')+'>Практиковаться →</button></section><section class="practice-mode-card practice-hard practice-with-info">'+modeInfo('hard')+'<div class="eyebrow">ТОЧКА РОСТА</div><h2>Сложные слова</h2><p>Слова, которые потребовали дополнительных попыток. Сейчас: '+s.hard+'.</p><button class="secondary" data-action="hard" '+(!s.hard?'disabled':'')+'>Повторить сложные →</button></section></div>'+
+  '<section class="due-words-hero practice-with-info">'+modeInfo('due')+'<div><div class="eyebrow">ПОВТОРЕНИЕ ПО АЛГОРИТМУ FSRS</div><h2>Повторить сегодня</h2><p class="muted">'+(s.due?wordCount(dueBatchSize)+' в ближайшей практике'+(s.due>PRACTICE_WORD_LIMIT?' · затем можно продолжить':''):'На сегодня всё повторено')+'</p></div><button class="secondary" data-action="due" '+(!s.due?'disabled':'')+'>Повторить →</button></section>'+
+ '<div class="practice-mode-grid"><section class="practice-mode-card practice-hard practice-with-info">'+modeInfo('hard')+'<div class="eyebrow">ДОПОЛНИТЕЛЬНАЯ ТРЕНИРОВКА</div><h2>Сложные слова</h2><p>Слова, которые когда-либо вызывали трудности. Сейчас: '+s.hard+'.</p><button class="secondary" data-action="hard" '+(!s.hard?'disabled':'')+'>Повторить сложные →</button></section><section class="practice-mode-card practice-with-info">'+modeInfo('free')+'<div class="eyebrow">30 СЛОВ ЗА ЗАНЯТИЕ</div><h2>Свободная практика</h2><p>30 случайных слов из коллекции. Каждая практика заканчивается.</p><button class="secondary" data-action="practice" '+(!s.all?'disabled':'')+'>Практиковаться →</button></section></div>'+
  '<section class="wordex-home-link"><div><div class="eyebrow">СЛОВА В КОНТЕКСТЕ</div><h2>Упражнения со словами</h2><p>10 предложений с пропусками из выбранной группы слов.</p></div><button class="secondary" data-page="word-exercises">Попробовать →</button></section>'+
  '<footer class="joke-footer"><span class="joke-label">АНЕКДОТ ОТ НИКУЛИНА</span><p class="joke-body">'+jokeMarkup()+'</p><button class="joke-next" type="button" data-action="next-joke" aria-label="Показать другой анекдот">Другой анекдот ↻</button></footer>';
 }
@@ -323,8 +331,9 @@ function study(){
    (completed&&lesson.praise?'<p class="study-praise">'+safe(lesson.praise)+'</p>':'')+
    '<p class="muted">'+(completed?'Все слова пройдены в обоих направлениях, расписание повторений обновлено.':'Выбери другую практику или добавь новые слова.')+'</p>'+
    '<div class="stack"><button class="primary" data-page="home">На главную</button>'+moreButton+
-   '<button class="secondary" data-action="practice">'+(lesson?.kind==='free'?'Ещё 30 слов →':'Свободная практика')+'</button>'+
-   '<button class="secondary" data-action="hard" '+(!stats().hard?'disabled':'')+'>Сложные слова</button></div></div>';
+   '<button class="secondary" data-action="due" '+(!stats().due?'disabled':'')+'>Повторить сегодня'+(stats().due?' · '+wordCount(Math.min(PRACTICE_WORD_LIMIT,stats().due)):'')+' →</button>'+
+   '<button class="secondary" data-action="hard" '+(!stats().hard?'disabled':'')+'>Сложные слова</button>'+
+   '<button class="secondary" data-action="practice">Свободная практика</button></div></div>';
  }
  const frontEnglish=task.side==='en', englishVisible=frontEnglish!==flipped;
  const headingText=frontEnglish?(flipped?'РУССКИЙ · ОТВЕТ':'ENGLISH · ПЕРЕВЕДИ НА РУССКИЙ'):(flipped?'ENGLISH · ОТВЕТ':'РУССКИЙ · ПЕРЕВЕДИ НА АНГЛИЙСКИЙ');
@@ -1149,5 +1158,5 @@ document.addEventListener('keydown',e=>{if(page!=='study'||e.target.matches('inp
 let startX=null;document.addEventListener('touchstart',e=>{if(e.target.closest('.card')&&!e.target.closest('.speak-button'))startX=e.touches[0].clientX},{passive:true});document.addEventListener('touchend',e=>{if(startX===null)return;const dx=e.changedTouches[0].clientX-startX;startX=null;if(Math.abs(dx)>65){e.preventDefault();skip()}},{passive:false});
 initializeBrowserHistory();
 render();
-async function initialize(){for(const url of ['https://cdn.jsdelivr.net/npm/ts-fsrs@5.4.2/dist/index.mjs','https://unpkg.com/ts-fsrs@5.4.2/dist/index.mjs','https://esm.sh/ts-fsrs@5.4.2?bundle'])try{const lib=await import(url);if(!lib.fsrs||!lib.createEmptyCard)continue;window.fsrsLib=lib;rating=lib.Rating;fsrs=lib.fsrs({request_retention:0.95,enable_short_term:false,learning_steps:[],relearning_steps:[],enable_fuzz:false});render();return}catch(e){console.warn('FSRS source unavailable',e)}notify('Не удалось загрузить FSRS. Проверь интернет.');render()}
+async function initialize(){for(const url of ['https://cdn.jsdelivr.net/npm/ts-fsrs@5.4.2/dist/index.mjs','https://unpkg.com/ts-fsrs@5.4.2/dist/index.mjs','https://esm.sh/ts-fsrs@5.4.2?bundle'])try{const lib=await import(url);if(!lib.fsrs||!lib.createEmptyCard)continue;window.fsrsLib=lib;rating=lib.Rating;fsrs=lib.fsrs({request_retention:0.90,enable_short_term:false,learning_steps:[],relearning_steps:[],enable_fuzz:false});render();return}catch(e){console.warn('FSRS source unavailable',e)}notify('Не удалось загрузить FSRS. Проверь интернет.');render()}
 initialize();cloud.init();
